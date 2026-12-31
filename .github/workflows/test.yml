@@ -1,0 +1,23 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        rclone: ["v1.74.3", "v1.76.1"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y fuse3
+      - name: rclone
+        run: |
+          curl -fsSLO https://downloads.rclone.org/${{ matrix.rclone }}/rclone-${{ matrix.rclone }}-linux-amd64.deb
+          sudo dpkg -i rclone-${{ matrix.rclone }}-linux-amd64.deb
+      - run: ./tests.py

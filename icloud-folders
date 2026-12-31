@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+"""iCloud Drive and iCloud Photos as two folders on Linux, with rclone.
+
+    icloud-folders install     put it in the applications menu
+    icloud-folders             open iCloud Drive; it asks you to sign in when needed
+    icloud-folders sign-in     ask for the Apple Account and turn the folders on
+    icloud-folders sign-out    turn them off and delete the session and the password
+    icloud-folders status      say how things are
+    icloud-folders uninstall   sign out and remove the program
+    icloud-folders mount X     what the service runs (X = drive or photos)
+"""
+import getpass, json, os, re, secrets, shutil, signal, socket, subprocess, sys, time
+from pathlib import Path
+
+VERSION = "1.0.0"
+MIN_RCLONE = (1, 74)  # the first with Photos and the fixes this needs
+HOME = Path.home()
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "icloud-folders"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache") / "icloud-folders"
+UNITS = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "systemd/user"
+MENU = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share") / "applications/icloud-folders.desktop"
+PROGRAM = HOME / ".local/bin/icloud-folders"
+FOLDERS = {"drive": HOME / "iCloud Drive", "photos": HOME / "iCloud Photos"}
+SERVICES = [f"icloud-folders@{s}" for s in FOLDERS]
+EXPIRED = CONFIG / "expired"  # exists when Apple wants a new sign-in
+KEY = "icloud-folders"        # the entry in the keyring
+TRASH = f"icloud:.Trash-{os.getuid()}"
+SIGN_IN_FIRST = 78            # systemd does not retry after this exit code
+RCLONE = shutil.which("rclone") or shutil.which("rclone", path=str(HOME / ".local/bin")) or "rclone"
+
+os.environ["RCLONE_PASSWORD_COMMAND"] = f"secret-tool lookup application {KEY}"
+os.environ["RCLONE_ASK_PASSWORD"] = "false"
+
+UNIT = """[Unit]
+Description=iCloud as a folder (%i)
+Documentation=https://github.com/ChufyAG/icloud-folders
+PartOf=graphical-session.target
+After=graphical-session.target
+# At most four tries an hour: Apple can lock an account that insists.
+StartLimitIntervalSec=1h
+StartLimitBurst=4
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=%h/.local/bin/icloud-folders mount %i
+Restart=on-failure
+RestartSec=60
+RestartPreventExitStatus=78
+TimeoutStartSec=infinity
+TimeoutStopSec=30
+# Only this program gets the stop signal and passes it on once: with two, rclone does not unmount.
+KillMode=mixed
+
+[Install]
+WantedBy=graphical-session.target
+"""
+DESKTOP = """[Desktop Entry]
+Type=Application
+Name=iCloud
+Comment=Open your iCloud Drive folder
+Comment[es]=Abre tu carpeta de iCloud Drive
+Exec="{program}"
+Icon=folder-remote
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=apple;photos;fotos;drive;cloud;nube;
+"""
+
+ES = {
+    "Files that did not reach iCloud": "Hay archivos que no llegaron a iCloud",
+    "They are in “{0}”, in your home folder. Drag them to “{1}”.":
+        "Los tienes en «{0}», en tu carpeta personal. Arrástralos a «{1}».",
+    "iCloud wants you to sign in again": "iCloud pide que vuelvas a entrar",
+    "Open “iCloud” in the applications menu. It only asks for the code.":
+        "Abre «iCloud» en el menú de aplicaciones. Solo te pedirá el código.",
+    "iCloud Drive does not answer": "iCloud Drive no responde",
+    "Check the connection and open it again in a moment.":
+        "Comprueba la conexión y vuelve a abrirlo en un momento.",
+    "Session of iCloud folders (rclone)": "Clave de la sesión de iCloud (rclone)",
+    "The settings could not be encrypted: nothing was saved.":
+        "No he podido cifrar la configuración: no guardo nada.",
+    "Apple will send a code to your iPhone and a sign-in notice: it is you.\n"
+    "Before that, check that this is on, on the iPhone:\n"
+    "  Settings > your name > iCloud > Access iCloud Data on the Web\n":
+        "Apple te mandará un código al iPhone y un aviso de inicio de sesión: eres tú.\n"
+        "Antes, comprueba en el iPhone que está activado:\n"
+        "  Ajustes > tu nombre > iCloud > Acceder a datos de iCloud en la web\n",
+    "Sign in again as {0}? [Y/n] ": "¿Entro otra vez con {0}? [S/n] ",
+    "Your Apple Account (the email): ": "Tu cuenta de Apple (el correo): ",
+    "Password (it is not shown as you type): ": "Contraseña (no se ve mientras la escribes): ",
+    "Something is missing. Nothing was saved.": "Faltan datos. No he guardado nada.",
+    "\nNow rclone asks. At “config_2fa>”, type the 6 digits from the iPhone and press Enter.\n"
+    "If they do not arrive, type sms.\n":
+        "\nAhora pregunta rclone, en inglés. Cuando ponga «config_2fa>», escribe las 6 cifras del iPhone\n"
+        "y pulsa Intro. Si no te llegan, escribe sms.\n",
+    "\nCould not sign in. Check the email, the password and the code.\n"
+    "Do not try many times in a row: Apple can lock the account for a while.":
+        "\nNo se ha podido entrar. Revisa el correo, la contraseña y el código.\n"
+        "No lo repitas muchas veces seguidas: Apple puede bloquear la cuenta un rato.",
+    "\nApple took the code, but asks for one more step that rclone cannot do yet:\n"
+    "https://github.com/rclone/rclone/issues/9966\n"
+    "It may help to open icloud.com, accept what it asks, and do this again.":
+        "\nApple ha aceptado el código, pero pide un paso más que rclone todavía no sabe dar:\n"
+        "https://github.com/rclone/rclone/issues/9966\n"
+        "A veces se arregla entrando en icloud.com, aceptando lo que pida, y repitiendo esto.",
+    "\nSigned in, but iCloud Drive does not answer:\n{0}": "\nHe entrado, pero iCloud Drive no responde:\n{0}",
+    "\niCloud Drive: fine, {0} items.": "\niCloud Drive: bien, veo {0} elementos.",
+    "iCloud Photos: fine.": "iCloud Fotos: bien.",
+    "iCloud Photos does not answer (iCloud Drive does):\n{0}":
+        "iCloud Fotos no responde (iCloud Drive sí):\n{0}",
+    "\nReady: the folders are in your home folder and in the side bar of the file manager.":
+        "\nListo: las carpetas están en tu carpeta personal y en la barra lateral de Archivos.",
+    "This closes the iCloud session on this computer. Nothing is deleted from iCloud. Go on? [y/N] ":
+        "Esto cierra la sesión de iCloud en este ordenador. En iCloud no se borra nada. ¿Sigo? [s/N] ",
+    "{0} files are still to be uploaded: {1}... Open “iCloud”, wait a little and try again.":
+        "Quedan {0} archivos por subir: {1}... Abre «iCloud», espera un poco y repítelo.",
+    "Done: no session or password is left on this computer.":
+        "Hecho: ya no queda sesión ni contraseña en este ordenador.",
+    "Not signed in.": "No has entrado en iCloud.",
+    "Signed in. {0}: {1}": "{0}: {1}",
+    "on": "encendido", "off": "apagado",
+    "Missing: {0}\nOn Ubuntu or Debian:  sudo apt install fuse3 libsecret-tools libnotify-bin":
+        "Falta: {0}\nEn Ubuntu o Debian:  sudo apt install fuse3 libsecret-tools libnotify-bin",
+    "rclone 1.74 or newer is needed: https://rclone.org/install/":
+        "Hace falta rclone 1.74 o más nuevo: https://rclone.org/install/",
+    "Installed. Open “iCloud” in the applications menu, or run:  {0} sign-in":
+        "Instalado. Abre «iCloud» en el menú de aplicaciones, o ejecuta:  {0} sign-in",
+    "Removed.": "Quitado.",
+    "Cancelled.": "Cancelado.",
+    "Something unexpected failed: {0}": "Ha fallado algo que no esperaba: {0}",
+    "\nPress Enter to close. ": "\nPulsa Intro para cerrar. ",
+}
+LANGUAGE = next((v for v in map(os.environ.get, ("LC_ALL", "LC_MESSAGES", "LANG")) if v), "")
+
+
+def t(text, *values):
+    return (ES.get(text, text) if LANGUAGE.startswith("es") else text).format(*values)
+
+
+def yes(answer, default):
+    return answer.strip().lower() in ("y", "yes", "s", "si", "sí") or (default and not answer.strip())
+
+
+def call(*args, **k):
+    return subprocess.run([str(a) for a in args], text=True, **k)
+
+
+def systemctl(*args, **k):
+    return call("systemctl", "--user", *args, **k)
+
+
+def conf(service):
+    return CONFIG / f"{service}.conf"
+
+
+def notify(title, text):
+    if shutil.which("notify-send"):
+        call("notify-send", "-a", "iCloud", "-i", "folder-remote", title, text, check=False)
+
+
+# --- the folder
+
+def wait_for_network():
+    """rclone is not started without network: each failed try would count as one more sign-in."""
+    while True:
+        try:
+            socket.create_connection(("www.icloud.com", 443), 5).close()
+            return
+        except OSError:
+            time.sleep(10)
+
+
+def remove(folder):
+    """While iCloud is off the folder does not exist, so nobody saves there what will not be uploaded.
+
+    If something was saved anyway, it is set aside.
+    """
+    call("fusermount3", "-uzq", folder, stderr=subprocess.DEVNULL)
+    try:
+        folder.rmdir()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        aside = folder.with_name(f"{folder.name} (not uploaded {time.strftime('%Y-%m-%d %H.%M.%S')})")
+        folder.rename(aside)
+        notify(t("Files that did not reach iCloud"),
+               t("They are in “{0}”, in your home folder. Drag them to “{1}”.", aside.name, folder.name))
+
+
+def mount(service):
+    folder = FOLDERS[service]
+    if not conf(service).exists():
+        print("not signed in yet", flush=True)
+        return SIGN_IN_FIRST
+    remove(folder)
+    wait_for_network()
+    folder.mkdir(exist_ok=True)
+    # rclone trusts this list and then does not renew an expired session (rclone issue 10510).
+    for f in (CACHE / service).rglob("webservices.json"):
+        f.unlink()
+    args = [RCLONE, "mount", "icloud:", folder, "--config", conf(service), "--cache-dir", CACHE / service,
+            "--vfs-cache-mode", "full", "--vfs-cache-max-size", "10G", "--vfs-cache-max-age", "168h",
+            "--vfs-cache-min-free-space", "10G", "--timeout", "1m", "--contimeout", "15s", "--umask", "077"]
+    if service == "drive":
+        args += ["--dir-cache-time", "1m", "--vfs-write-back", "3s"]
+    else:
+        args += ["--read-only", "--dir-cache-time", "1h", "--attr-timeout", "1m", "--vfs-refresh"]
+    p = subprocess.Popen([str(a) for a in args], stderr=subprocess.PIPE, text=True, errors="replace")
+    stopped = []
+    signal.signal(signal.SIGTERM, lambda *_: (stopped.append(1), p.terminate()))
+    wants_sign_in = stale = False
+    for line in p.stderr:
+        print(line, end="", flush=True)
+        if "please reauth" in line:
+            wants_sign_in = True
+            p.terminate()
+        elif "Invalid global session" in line and not stale:  # starting again renews it
+            stale = True
+            p.terminate()
+    code = p.wait()
+    remove(folder)
+    if wants_sign_in:
+        if not EXPIRED.exists():
+            EXPIRED.touch()
+            notify(t("iCloud wants you to sign in again"),
+                   t("Open “iCloud” in the applications menu. It only asks for the code."))
+        return SIGN_IN_FIRST
+    return 0 if stopped else 1 if stale else code
+
+
+# --- signing in and out
+
+def save(service, data):
+    """Keep the settings encrypted. Unencrypted, they only exist in memory ($XDG_RUNTIME_DIR)."""
+    if not call("secret-tool", "lookup", "application", KEY, capture_output=True).stdout:
+        call("secret-tool", "store", "--label", t("Session of iCloud folders (rclone)"), "application", KEY,
+             input=secrets.token_urlsafe(32), check=True)
+    clear = Path(os.environ["XDG_RUNTIME_DIR"]) / f"{KEY}-{service}.conf"
+    clear.unlink(missing_ok=True)
+    try:
+        with open(os.open(clear, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write("[icloud]\n" + "".join(f"{k} = {v}\n" for k, v in data.items()))
+        call(RCLONE, "config", "encryption", "set", "--config", clear, check=True, capture_output=True)
+        if "RCLONE_ENCRYPT_V" not in clear.read_text():
+            raise SystemExit(t("The settings could not be encrypted: nothing was saved."))
+        CONFIG.mkdir(parents=True, exist_ok=True, mode=0o700)
+        shutil.move(clear, conf(service))
+    finally:
+        clear.unlink(missing_ok=True)
+
+
+def read(service):
+    r = call(RCLONE, "config", "dump", "--config", conf(service), capture_output=True)
+    return json.loads(r.stdout).get("icloud", {}) if r.returncode == 0 else {}
+
+
+def look(service):
+    """List the root. Return what is there, or the error."""
+    r = call(RCLONE, "lsf", "icloud:", "--config", conf(service), "--cache-dir", CACHE / service,
+             "--retries", "1", capture_output=True)
+    return (r.stdout.splitlines(), "") if r.returncode == 0 else (None, r.stderr.strip()[-400:])
+
+
+def sign_in():
+    check_tools()
+    print("\niCloud\n------\n" + t(
+        "Apple will send a code to your iPhone and a sign-in notice: it is you.\n"
+        "Before that, check that this is on, on the iPhone:\n"
+        "  Settings > your name > iCloud > Access iCloud Data on the Web\n"))
+    if not (UNITS / "icloud-folders@.service").exists():
+        install()
+    systemctl("stop", *SERVICES, check=False, stderr=subprocess.DEVNULL)
+    old = read("drive") if conf("drive").exists() else {}
+    if not (old and yes(input(t("Sign in again as {0}? [Y/n] ", old["apple_id"])), True)):
+        old = {}
+        email = input(t("Your Apple Account (the email): ")).strip()
+        password = getpass.getpass(t("Password (it is not shown as you type): "))
+        if not email or not password:
+            raise SystemExit(t("Something is missing. Nothing was saved."))
+        hidden = call(RCLONE, "obscure", "-", input=password, capture_output=True, check=True).stdout.strip()
+        save("drive", {"type": "iclouddrive", "service": "drive", "apple_id": email, "password": hidden})
+    print(t("\nNow rclone asks. At “config_2fa>”, type the 6 digits from the iPhone and press Enter.\n"
+            "If they do not arrive, type sms.\n"), flush=True)
+    if call(RCLONE, "config", "reconnect", "icloud:", "--config", conf("drive"),
+            "--cache-dir", CACHE / "drive").returncode:
+        if not old:
+            conf("drive").unlink(missing_ok=True)
+        raise SystemExit(t("\nCould not sign in. Check the email, the password and the code.\n"
+                           "Do not try many times in a row: Apple can lock the account for a while."))
+    items, error = look("drive")
+    if items is None:
+        EXPIRED.touch()
+        if "please reauth" in error:
+            raise SystemExit(t("\nApple took the code, but asks for one more step that rclone cannot do yet:\n"
+                               "https://github.com/rclone/rclone/issues/9966\n"
+                               "It may help to open icloud.com, accept what it asks, and do this again."))
+        raise SystemExit(t("\nSigned in, but iCloud Drive does not answer:\n{0}", error))
+    print(t("\niCloud Drive: fine, {0} items.", len(items)))
+    # File managers would keep their trash in a hidden folder of iCloud, taking space there. With a file in
+    # its place they ask and delete, and iCloud keeps it for 30 days in “Recently Deleted”.
+    if not any(n.rstrip("/") == TRASH[7:] for n in items):
+        call(RCLONE, "rcat", TRASH, "--config", conf("drive"), "--cache-dir", CACHE / "drive", check=False,
+             capture_output=True, input="From icloud-folders: it keeps the Linux trash out of iCloud.\n")
+    save("photos", read("drive") | {"service": "photos"})
+    photos, error = look("photos")
+    print(t("iCloud Photos: fine.") if photos is not None
+          else t("iCloud Photos does not answer (iCloud Drive does):\n{0}", error))
+    EXPIRED.unlink(missing_ok=True)
+    units = SERVICES if photos is not None else SERVICES[:1]
+    systemctl("reset-failed", *units, check=False, stderr=subprocess.DEVNULL)
+    systemctl("enable", "--now", *units, check=True)
+    call("xdg-open", FOLDERS["drive"], check=False)
+    print(t("\nReady: the folders are in your home folder and in the side bar of the file manager."))
+
+
+def sign_out():
+    if not yes(input(t("This closes the iCloud session on this computer. Nothing is deleted from iCloud. "
+                       "Go on? [y/N] ")), False):
+        raise SystemExit(t("Cancelled."))
+    waiting = [m for m in (CACHE / "drive").rglob("vfsMeta/**/*")
+               if m.is_file() and re.search(r'"Dirty": *true', m.read_text())]
+    if waiting:
+        raise SystemExit(t("{0} files are still to be uploaded: {1}... Open “iCloud”, wait a little and try again.",
+                           len(waiting), waiting[0].name))
+    systemctl("disable", "--now", *SERVICES, check=False)
+    if conf("drive").exists():
+        call(RCLONE, "deletefile", TRASH, "--config", conf("drive"), "--cache-dir", CACHE / "drive",
+             capture_output=True)
+        call(RCLONE, "config", "disconnect", "icloud:", "--config", conf("drive"), capture_output=True)
+    shutil.rmtree(CONFIG, ignore_errors=True)
+    shutil.rmtree(CACHE, ignore_errors=True)
+    call("secret-tool", "clear", "application", KEY, check=False)
+    print(t("Done: no session or password is left on this computer."))
+
+
+# --- the rest
+
+def terminal(*command):
+    """The terminal of this desktop, running a command."""
+    for name, *flags in (["xdg-terminal-exec"], ["gnome-terminal", "--"], ["ptyxis", "--"], ["kgx", "-e"],
+                         ["konsole", "-e"], ["xfce4-terminal", "-x"], ["x-terminal-emulator", "-e"], ["xterm", "-e"]):
+        if shutil.which(name):
+            os.execvp(name, [name, *flags, *command])
+    raise SystemExit(" ".join(command))
+
+
+def open_drive():
+    if EXPIRED.exists() or not conf("drive").exists():
+        if sys.stdin.isatty():
+            return finish(sign_in)
+        terminal(os.path.realpath(__file__), "sign-in")
+    systemctl("reset-failed", *SERVICES, check=False, stderr=subprocess.DEVNULL)
+    if conf("photos").exists():
+        systemctl("start", "--no-block", SERVICES[1], check=False)
+    if call("timeout", "40", "systemctl", "--user", "start", SERVICES[0]).returncode:
+        notify(t("iCloud Drive does not answer"), t("Check the connection and open it again in a moment."))
+        return 1
+    return call("xdg-open", FOLDERS["drive"]).returncode
+
+
+def status():
+    if not conf("drive").exists():
+        print(t("Not signed in."))
+        return 1
+    if EXPIRED.exists():
+        print(t("iCloud wants you to sign in again"))
+        return 1
+    states = [folder.is_mount() for folder in FOLDERS.values()]
+    for folder, on in zip(FOLDERS.values(), states):
+        print(t("Signed in. {0}: {1}", folder, t("on" if on else "off")))
+    return 0 if all(states) else 1
+
+
+def check_tools():
+    missing = [n for n in ("fusermount3", "secret-tool", "systemctl") if not shutil.which(n)]
+    if missing:
+        raise SystemExit(t("Missing: {0}\nOn Ubuntu or Debian:  sudo apt install fuse3 libsecret-tools libnotify-bin",
+                           ", ".join(missing)))
+    try:
+        found = re.search(r"v(\d+)\.(\d+)", call(RCLONE, "version", capture_output=True).stdout)
+    except OSError:
+        found = None
+    if not found or tuple(map(int, found.groups())) < MIN_RCLONE:
+        raise SystemExit(t("rclone 1.74 or newer is needed: https://rclone.org/install/"))
+
+
+def install():
+    check_tools()
+    for path in (PROGRAM, UNITS / "icloud-folders@.service", MENU):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    if Path(__file__).resolve() != PROGRAM.resolve():
+        shutil.copyfile(__file__, PROGRAM)
+        PROGRAM.chmod(0o755)
+    (UNITS / "icloud-folders@.service").write_text(UNIT)
+    MENU.write_text(DESKTOP.format(program=PROGRAM))
+    systemctl("daemon-reload", check=True)
+    print(t("Installed. Open “iCloud” in the applications menu, or run:  {0} sign-in", PROGRAM))
+
+
+def uninstall():
+    if CONFIG.exists():
+        sign_out()
+    for path in (UNITS / "icloud-folders@.service", MENU, PROGRAM):
+        path.unlink(missing_ok=True)
+    systemctl("daemon-reload", check=False)
+    print(t("Removed."))
+
+
+def finish(action):
+    """Run something that talks to the person, and leave the window open for them to read it."""
+    code = 1
+    try:
+        action()
+        code = 0
+    except SystemExit as e:
+        print(e)
+    except (KeyboardInterrupt, EOFError):
+        print("\n" + t("Cancelled."))
+    except Exception as e:
+        print("\n" + t("Something unexpected failed: {0}", e))
+    if sys.stdin.isatty() and action is sign_in:
+        try:
+            input(t("\nPress Enter to close. "))
+        except (KeyboardInterrupt, EOFError):
+            pass
+    return code
+
+
+def main():
+    what = sys.argv[1:] or ["open"]
+    if what[0] == "mount" and len(what) == 2 and what[1] in FOLDERS:
+        return mount(what[1])
+    talks = {"sign-in": sign_in, "sign-out": sign_out, "install": install, "uninstall": uninstall}
+    if len(what) == 1 and what[0] in talks:
+        return finish(talks[what[0]])
+    if what == ["open"]:
+        return open_drive()
+    if what == ["status"]:
+        return status()
+    if what == ["--version"]:
+        print(VERSION)
+        return 0
+    print(__doc__.strip())
+    return 0 if what[0] in ("-h", "--help", "help") else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
