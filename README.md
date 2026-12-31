@@ -1,7 +1,10 @@
-# icloud-folders
+# Repisa
 
-iCloud Drive and iCloud Photos as two folders on your Linux desktop. Drag files in
-and they go to iCloud; what you save on the iPhone appears on its own.
+Two folders on your Linux desktop, for use with iCloud Drive and iCloud Photos. Drag
+files in and they go to iCloud; what you save on the iPhone appears on its own.
+
+*Repisa* is Spanish for shelf. It is an independent project: Apple has not authorized,
+sponsored or approved it.
 
 *[En español](README.es.md)*
 
@@ -25,11 +28,11 @@ newer. The one in your distribution may be older. On Ubuntu or Debian:
 
 Then:
 
-    curl -LO https://raw.githubusercontent.com/ChufyAG/icloud-folders/main/icloud-folders
-    python3 icloud-folders install
+    curl -LO https://raw.githubusercontent.com/ChufyAG/repisa/main/repisa
+    python3 repisa install
 
 On the iPhone, turn on Settings > your name > iCloud > **Access iCloud Data on the
-Web**. Then open **iCloud** in the applications menu, and type your Apple Account,
+Web**. Then open **Repisa** in the applications menu, and type your Apple Account,
 your password and the code. App-specific passwords do not work.
 
 ## Good to know
@@ -51,23 +54,33 @@ your password and the code. App-specific passwords do not work.
 
 | What you see | What to do |
 | --- | --- |
-| Not sure how it is | `icloud-folders status` |
-| A folder does not appear | `journalctl --user -u icloud-folders@drive -n 30` (or `@photos`) |
+| Not sure how it is | `repisa status` |
+| A folder does not appear | `journalctl --user -u repisa@drive -n 30` (or `@photos`) |
 | “please reauth” right after signing in | Known in rclone ([9966](https://github.com/rclone/rclone/issues/9966)). Open icloud.com, accept what it asks and sign in again |
 
-Do not post the file `~/.config/icloud-folders/*.conf` or your Apple Account in an
+Do not post the file `~/.config/repisa/*.conf` or your Apple Account in an
 issue.
 
 ## Remove
 
-    icloud-folders uninstall
+    repisa uninstall
 
 It closes the session and deletes the password, the local copies and the program.
 Your files in iCloud stay.
 
+## Before you use it
+
+Repisa is for your own account, with your own password and code. It goes in through
+the same door as the icloud.com website, by way of rclone, and Apple does not support
+that. The [iCloud terms](https://www.apple.com/legal/internet-services/icloud/) forbid
+interfering with the service, and count access “through any automated means” as such.
+They do not say whether a program like this one falls under that, and Apple can suspend
+accounts that break them. Read them and decide for yourself; do not keep the only copy
+of anything in iCloud.
+
 ## About the password
 
-It is in `~/.config/icloud-folders`, encrypted, and the key that opens it is in the
+It is in `~/.config/repisa`, encrypted, and the key that opens it is in the
 keyring. As with the passwords of a browser, a program running as your user could
 get to it. rclone does not send your password to Apple: it proves that it knows it
 ([how](https://rclone.org/iclouddrive/#authentication)).
@@ -81,4 +94,5 @@ need no Apple account and run in about a minute: `./tests.py`.
 Another project to look at: [icloud-linux](https://github.com/IsmaeelAkram/icloud-linux),
 which has its own file system and keeps a local copy of iCloud Drive.
 
-MIT licence. Not affiliated with Apple. iCloud is a trademark of Apple Inc.
+MIT licence. iCloud, iCloud Drive and iPhone are trademarks of Apple Inc., registered in
+the U.S. and other countries and regions.

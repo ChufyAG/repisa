@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of icloud-folders without an Apple account: ./tests.py
+"""Tests of repisa without an Apple account: ./tests.py
 
 The home folder is a temporary one and the cloud is a local folder. rclone is the real one, except in
 “config reconnect”, the only step that talks to Apple: there a code is asked and the settings are made to
@@ -38,8 +38,8 @@ def digest(p):
 
 class Home:
     def __init__(self, name):
-        self.t = Path(tempfile.mkdtemp(prefix=f"icloud-folders-{name}-"))
-        self.cloud, self.config = self.t / "cloud", self.t / ".config/icloud-folders"
+        self.t = Path(tempfile.mkdtemp(prefix=f"repisa-{name}-"))
+        self.cloud, self.config = self.t / "cloud", self.t / ".config/repisa"
         self.seen = 0
         for d in ("cloud", "bin", "run", "keys"):
             (self.t / d).mkdir(parents=True)
@@ -70,10 +70,10 @@ case $1 in store) cat > "$f";; lookup) [ -f "$f" ] && cat "$f";; clear) rm -f "$
         return f.read_text() if f.exists() else ""
 
     def type(self, args, answers, limit=60):
-        """Run “icloud-folders args” in a false terminal and answer each question."""
+        """Run “repisa args” in a false terminal and answer each question."""
         pid, fd = pty.fork()
         if pid == 0:
-            os.execve(HERE / "icloud-folders", ["icloud-folders", *args], self.env)
+            os.execve(HERE / "repisa", ["repisa", *args], self.env)
         out, end, left, seen = "", time.monotonic() + limit, list(answers), 0
         while time.monotonic() < end:
             if select.select([fd], [], [], 0.2)[0]:
@@ -93,7 +93,7 @@ case $1 in store) cat > "$f";; lookup) [ -f "$f" ] && cat "$f";; clear) rm -f "$
 
     def mount(self, service="drive"):
         with open(self.t / f"log-{service}", "a") as log:
-            return subprocess.Popen([HERE / "icloud-folders", "mount", service], env=self.env, stdout=log, stderr=log)
+            return subprocess.Popen([HERE / "repisa", "mount", service], env=self.env, stdout=log, stderr=log)
 
     def close(self):
         for c in ("iCloud Drive", "iCloud Photos"):
@@ -114,8 +114,8 @@ def whole():
         (c.cloud / "From iPhone/photo.bin").write_bytes(os.urandom(5 << 20))
         out, code = c.type(["sign-in"], SIGN_IN)
         check("sign-in ends well", code == 0 and "fine, 1 items" in out, out.strip()[-300:] if code else "")
-        installed = [".local/bin/icloud-folders", ".config/systemd/user/icloud-folders@.service",
-                     ".local/share/applications/icloud-folders.desktop"]
+        installed = [".local/bin/repisa", ".config/systemd/user/repisa@.service",
+                     ".local/share/applications/repisa.desktop"]
         check("sign-in installs what is missing", all((c.t / f).exists() for f in installed))
         check("the password is not on screen nor in the process list",
               PASSWORD not in out and (c.t / "in-ps").read_text().strip() == "0")
@@ -124,7 +124,7 @@ def whole():
             "RCLONE_ENCRYPT_V" in f.read_text() and f.stat().st_mode & 0o777 == 0o600 for f in confs)
             and not [*(c.t / "run").iterdir()])
         check("both folders are turned on and iCloud Drive opens",
-              "enable --now icloud-folders@drive icloud-folders@photos" in c.calls() and "xdg-open" in c.calls())
+              "enable --now repisa@drive repisa@photos" in c.calls() and "xdg-open" in c.calls())
 
         p, d = c.mount(), c.t / "iCloud Drive"
         check("the folder shows what is in the cloud",
@@ -168,7 +168,7 @@ def whole():
         check("signing in again only asks for the code",
               code == 0 and "Password" not in out and not (c.config / "expired").exists())
         out, code = c.type(["uninstall"], [("Go on?", "y")])
-        left = [*(c.t / "keys").iterdir(), c.config, c.t / ".cache/icloud-folders", *(c.t / f for f in installed)]
+        left = [*(c.t / "keys").iterdir(), c.config, c.t / ".cache/repisa", *(c.t / f for f in installed)]
         check("uninstall leaves no session, password, copies or program", code == 0 and not [
             f for f in left if f.exists()] and sorted(x.name for x in c.cloud.iterdir()) == ["From iPhone", "halfway.bin"])
     finally:
@@ -243,9 +243,9 @@ def expiry():
                 got = c.mount().wait(20)
             check(f"“{text[-22:]}” ends with {code}", got == code
                   and len(re.findall("^notify-send", c.calls(), re.M)) == notices, f"ended with {got}")
-        subprocess.run([HERE / "icloud-folders"], env=c.env, stdin=subprocess.DEVNULL)
+        subprocess.run([HERE / "repisa"], env=c.env, stdin=subprocess.DEVNULL)
         check("once expired, the icon opens a terminal to sign in",
-              re.search(r"xdg-terminal-exec .*/icloud-folders sign-in", c.calls()) is not None)
+              re.search(r"xdg-terminal-exec .*/repisa sign-in", c.calls()) is not None)
         c.script("rclone", "echo rclone v1.73.9")
         out, code = c.type(["install"], [])
         check("an old rclone is refused", code == 1 and "1.74" in out)
@@ -257,9 +257,9 @@ def expiry():
 
 def translations():
     """Every translation is of a text in use and keeps its gaps."""
-    source = (HERE / "icloud-folders").read_text()
-    space = {"__name__": "x", "__file__": str(HERE / "icloud-folders")}
-    exec(compile(source, "icloud-folders", "exec"), space)
+    source = (HERE / "repisa").read_text()
+    space = {"__name__": "x", "__file__": str(HERE / "repisa")}
+    exec(compile(source, "repisa", "exec"), space)
     import ast
     used = {node.args[0].value for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)
             and getattr(node.func, "id", "") == "t" and isinstance(node.args[0], ast.Constant)} | {"on", "off"}

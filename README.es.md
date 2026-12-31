@@ -1,6 +1,8 @@
-# icloud-folders
+# Repisa
 
-iCloud Drive y las fotos de iCloud como dos carpetas más de tu escritorio de Linux.
+Dos carpetas en tu escritorio de Linux para usar con iCloud Drive y las fotos de iCloud.
+Es un proyecto independiente: Apple no lo ha autorizado, patrocinado ni aprobado.
+
 Arrastras archivos y van a iCloud; lo que guardas en el iPhone aparece solo.
 
 - **iCloud Drive** funciona en los dos sentidos: copiar, mover, renombrar y borrar.
@@ -23,11 +25,11 @@ nuevo; el de tu distribución puede ser más antiguo. En Ubuntu o Debian:
 
 Y después:
 
-    curl -LO https://raw.githubusercontent.com/ChufyAG/icloud-folders/main/icloud-folders
-    python3 icloud-folders install
+    curl -LO https://raw.githubusercontent.com/ChufyAG/repisa/main/repisa
+    python3 repisa install
 
 En el iPhone, activa Ajustes > tu nombre > iCloud > **Acceder a datos de iCloud en la
-web**. Luego abre **iCloud** en el menú de aplicaciones y escribe tu cuenta de Apple,
+web**. Luego abre **Repisa** en el menú de aplicaciones y escribe tu cuenta de Apple,
 la contraseña y el código. Las contraseñas de app no sirven.
 
 ## Conviene saber
@@ -42,13 +44,25 @@ la contraseña y el código. Las contraseñas de app no sirven.
 - Para ver las fotos HEIC en Ubuntu: `sudo apt install libheif-plugin-libde265`.
 - El llavero de iCloud no está incluido: Apple no lo ofrece en Linux.
 
-Si algo falla, mira `icloud-folders status` y
-`journalctl --user -u icloud-folders@drive -n 30`. No publiques tu cuenta de Apple ni
-los archivos de `~/.config/icloud-folders`.
+Si algo falla, mira `repisa status` y
+`journalctl --user -u repisa@drive -n 30`. No publiques tu cuenta de Apple ni
+los archivos de `~/.config/repisa`.
 
-Para quitarlo: `icloud-folders uninstall`. Tus archivos de iCloud no se tocan.
+Para quitarlo: `repisa uninstall`. Tus archivos de iCloud no se tocan.
+
+## Antes de usarlo
+
+Repisa es para tu propia cuenta, con tu contraseña y tu código. Entra por la misma puerta
+que la página icloud.com, mediante rclone, y Apple no da soporte a eso. Las
+[condiciones de iCloud](https://www.apple.com/legal/internet-services/icloud/) prohíben
+interferir en el servicio, y cuentan como tal entrar por medios automatizados. No aclaran
+si un programa como este entra ahí, y Apple puede suspender las cuentas que las incumplan.
+Léelas y decide tú; no tengas en iCloud la única copia de nada.
+
+## Estado
 
 Es un proyecto nuevo: se ha usado con una cuenta real en Ubuntu 26.04 con GNOME, en la
 versión de la que sale esta. Otras distribuciones y escritorios están sin probar.
 
-Licencia MIT. No tiene relación con Apple. iCloud es una marca de Apple Inc.
+Licencia MIT. iCloud, iCloud Drive e iPhone son marcas de Apple Inc., registradas en
+EE. UU. y en otros países y regiones.
